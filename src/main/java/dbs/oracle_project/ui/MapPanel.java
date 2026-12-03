@@ -672,8 +672,9 @@ public class MapPanel extends JComponent {
     if (viewInitialised || getWidth() <= 0 || getHeight() <= 0) return;
     scale = Math.min((getWidth() - 40) / 1000.0,
         (getHeight() - 60) / 1000.0);
-    originX = 20;
-    originY = getHeight() - 20;
+    double gridPixels = 1000 * scale;
+    originX = (getWidth() - gridPixels) / 2;
+    originY = (getHeight() + gridPixels) / 2;
     viewInitialised = true;
   }
 
