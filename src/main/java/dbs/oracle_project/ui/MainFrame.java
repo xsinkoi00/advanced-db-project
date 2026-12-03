@@ -6,7 +6,6 @@ import dbs.oracle_project.model.FacilityCategory;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
-import java.io.IOException;
 import java.sql.Connection;
 import java.sql.SQLException;
 import javax.swing.BorderFactory;
@@ -220,14 +219,15 @@ public class MainFrame extends JFrame {
         "This will delete every facility and image, then reload sample data.\nContinue?",
         "Confirm reinitialise", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
     if (ans != JOptionPane.YES_OPTION) return;
-    try (Connection c = ConnectionManager.borrow()) {
-      Schema.reinitSampleData(c);
-    } catch (SQLException | IOException ex) {
-      JOptionPane.showMessageDialog(this, "Reinit failed: " + ex.getMessage(),
-          "CampusAtlas", JOptionPane.ERROR_MESSAGE);
-      return;
-    }
-    mapPanel.reload();
+    ProgressRunner.run(this, "Reinitialising sample data…",
+        () -> {
+          try (Connection c = ConnectionManager.borrow()) {
+            Schema.reinitSampleData(c);
+          }
+        },
+        mapPanel::reload,
+        ex -> JOptionPane.showMessageDialog(this, "Reinit failed: " + ex.getMessage(),
+            "CampusAtlas", JOptionPane.ERROR_MESSAGE));
   }
 
   private void onRename() {
