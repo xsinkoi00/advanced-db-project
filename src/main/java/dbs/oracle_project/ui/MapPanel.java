@@ -21,42 +21,53 @@ import java.awt.event.MouseWheelEvent;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 import javax.swing.JComponent;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
 
 /**
- * The campus map. Draws facilities in a Cartesian 0..1000 world with Y pointing up,
- * supports pan (middle button), zoom (wheel), selection (left click), move (left drag
- * on a selected facility), and drawing (left click to lay vertices, right click or
- * double-click to finish).
+ * Interactive campus map: draw, select, pan, zoom, move and resize facilities.
+ *
+ * Polygon resize: select a facility, then drag one of its four square handles.
+ * Line editing: select a walkway, then drag an individual vertex handle.
+ * Changes to existing facilities are saved to Oracle on mouse release.
  */
 public class MapPanel extends JComponent {
 
   public enum Mode { SELECT, DRAW }
 
+  private enum DragMode { NONE, PAN, MOVE, RESIZE_POLYGON, MOVE_LINE_VERTEX }
+
+  private static final int HANDLE_SIZE = 10;
+  private static final int HANDLE_HIT_RADIUS = 9;
+  private static final double MIN_POLYGON_SIZE = 5.0;
+
   private final FacilityDAO dao = new FacilityDAO();
   private final List<Facility> facilities = new ArrayList<>();
-  private final java.util.Set<String> highlightedKeys = new java.util.HashSet<>();
+  private final Set<String> highlightedKeys = new HashSet<>();
+  private final List<double[]> drawVertices = new ArrayList<>();
 
   private Mode mode = Mode.SELECT;
   private FacilityCategory drawCategory;
-  private final List<double[]> drawVertices = new ArrayList<>();
-
   private Facility selected;
   private Consumer<Facility> selectionListener = f -> {};
 
-  // view transform: screen = origin + world * scale, with Y flipped
+  // Screen coordinates = origin + world coordinates * scale (Y is inverted).
   private double scale = 0.6;
   private double originX = 20;
   private double originY = 20;
-  private boolean viewInitialised = false;
+  private boolean viewInitialised;
 
-  // drag state
   private Point dragLast;
-  private boolean dragMovingFeature;
+  private DragMode dragMode = DragMode.NONE;
+  private int activeHandle = -1;
+  private double[] originalCoordinates;
+  private double[] originalBounds;
+  private boolean geometryChanged;
 
   public MapPanel() {
     setOpaque(true);
@@ -66,41 +77,42 @@ public class MapPanel extends JComponent {
     installMouseHandlers();
   }
 
-  public void setSelectionListener(Consumer<Facility> l) {
-    this.selectionListener = l == null ? f -> {} : l;
+  public void setSelectionListener(Consumer<Facility> listener) {
+    selectionListener = listener == null ? f -> {} : listener;
   }
 
   public Facility getSelected() {
     return selected;
   }
 
-  public void setSelected(Facility f) {
-    this.selected = f;
-    selectionListener.accept(f);
+  public void setSelected(Facility facility) {
+    selected = facility;
+    selectionListener.accept(facility);
     repaint();
   }
 
   public void enterSelectMode() {
-    this.mode = Mode.SELECT;
-    this.drawCategory = null;
-    this.drawVertices.clear();
+    mode = Mode.SELECT;
+    drawCategory = null;
+    drawVertices.clear();
     repaint();
   }
 
-  public void enterDrawMode(FacilityCategory cat) {
-    this.mode = Mode.DRAW;
-    this.drawCategory = cat;
-    this.drawVertices.clear();
+  public void enterDrawMode(FacilityCategory category) {
+    mode = Mode.DRAW;
+    drawCategory = category;
+    drawVertices.clear();
     setSelected(null);
     repaint();
   }
 
-  /** Pull every facility from the DB and repaint. */
+  /** Reload the full facility list from Oracle. */
   public void reload() {
     facilities.clear();
     selected = null;
-    try (Connection c = ConnectionManager.borrow()) {
-      facilities.addAll(dao.listAll(c));
+    clearDrag();
+    try (Connection connection = ConnectionManager.borrow()) {
+      facilities.addAll(dao.listAll(connection));
     } catch (SQLException ex) {
       showError("Failed to load facilities: " + ex.getMessage());
     }
@@ -108,10 +120,11 @@ public class MapPanel extends JComponent {
     repaint();
   }
 
-  /** Highlight these facilities with a halo on the next repaint. */
-  public void setHighlighted(java.util.Collection<Facility> fs) {
+  public void setHighlighted(java.util.Collection<Facility> matches) {
     highlightedKeys.clear();
-    if (fs != null) for (Facility f : fs) highlightedKeys.add(keyOf(f));
+    if (matches != null) {
+      for (Facility f : matches) highlightedKeys.add(keyOf(f));
+    }
     repaint();
   }
 
@@ -120,8 +133,7 @@ public class MapPanel extends JComponent {
     repaint();
   }
 
-  /** Give back the loaded facilities so query panels can offer them in combos. */
-  public java.util.List<Facility> getFacilitiesSnapshot() {
+  public List<Facility> getFacilitiesSnapshot() {
     return new ArrayList<>(facilities);
   }
 
@@ -131,12 +143,12 @@ public class MapPanel extends JComponent {
 
   public void deleteSelected() {
     if (selected == null) return;
-    int ans = JOptionPane.showConfirmDialog(this,
+    int answer = JOptionPane.showConfirmDialog(this,
         "Delete " + selected.getCategory().label() + " \"" + selected.getName() + "\"?",
         "Confirm delete", JOptionPane.YES_NO_OPTION);
-    if (ans != JOptionPane.YES_OPTION) return;
-    try (Connection c = ConnectionManager.borrow()) {
-      dao.delete(c, selected);
+    if (answer != JOptionPane.YES_OPTION) return;
+    try (Connection connection = ConnectionManager.borrow()) {
+      dao.delete(connection, selected);
     } catch (SQLException ex) {
       showError("Delete failed: " + ex.getMessage());
       return;
@@ -144,26 +156,29 @@ public class MapPanel extends JComponent {
     reload();
   }
 
-  // ------------------------------------------------------------------- painting
+  // ------------------------------------------------------------ Rendering
 
   @Override
   protected void paintComponent(Graphics g) {
     initViewIfNeeded();
     Graphics2D g2 = (Graphics2D) g.create();
-    g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-    g2.setColor(getBackground());
-    g2.fillRect(0, 0, getWidth(), getHeight());
+    try {
+      g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING,
+          RenderingHints.VALUE_ANTIALIAS_ON);
+      g2.setColor(getBackground());
+      g2.fillRect(0, 0, getWidth(), getHeight());
 
-    drawGrid(g2);
-
-    for (Facility f : facilities) {
-      drawFacility(g2, f, f == selected, highlightedKeys.contains(keyOf(f)));
+      drawGrid(g2);
+      for (Facility f : facilities) {
+        drawFacility(g2, f, f == selected, highlightedKeys.contains(keyOf(f)));
+      }
+      if (mode == Mode.SELECT && selected != null) drawResizeHandles(g2);
+      drawInProgress(g2);
+      drawLegend(g2);
+      drawModeBanner(g2);
+    } finally {
+      g2.dispose();
     }
-
-    drawInProgress(g2);
-    drawLegend(g2);
-    drawModeBanner(g2);
-    g2.dispose();
   }
 
   private void drawGrid(Graphics2D g2) {
@@ -180,44 +195,81 @@ public class MapPanel extends JComponent {
         (int) Math.round(1000 * scale), (int) Math.round(1000 * scale));
   }
 
-  private void drawFacility(Graphics2D g2, Facility f, boolean selectedNow, boolean queryHit) {
-    double[] c = f.getCoordinates();
-    if (c.length < 4) return;
-    FacilityCategory cat = f.getCategory();
-    boolean highlight = selectedNow;
-    if (cat.geometryKind() == GeometryKind.POLYGON) {
-      Polygon p = toScreenPolygon(c);
+  private void drawFacility(Graphics2D g2, Facility f, boolean isSelected,
+                            boolean queryHit) {
+    double[] coords = f.getCoordinates();
+    if (coords == null || coords.length < 4) return;
+    FacilityCategory category = f.getCategory();
+
+    if (category.geometryKind() == GeometryKind.POLYGON) {
+      Polygon polygon = toScreenPolygon(coords);
       if (queryHit) {
         g2.setColor(new Color(255, 230, 80, 180));
         g2.setStroke(new BasicStroke(6f));
-        g2.drawPolygon(p);
+        g2.drawPolygon(polygon);
       }
-      g2.setColor(withAlpha(cat.drawColor(), highlight ? 220 : 170));
-      g2.fillPolygon(p);
-      g2.setColor(highlight ? Color.RED : cat.drawColor().darker());
-      g2.setStroke(new BasicStroke(highlight ? 2.5f : 1.3f));
-      g2.drawPolygon(p);
+      g2.setColor(withAlpha(category.drawColor(), isSelected ? 220 : 170));
+      g2.fillPolygon(polygon);
+      g2.setColor(isSelected ? Color.RED : category.drawColor().darker());
+      g2.setStroke(new BasicStroke(isSelected ? 2.5f : 1.3f));
+      g2.drawPolygon(polygon);
     } else {
       if (queryHit) {
         g2.setColor(new Color(255, 230, 80, 180));
         g2.setStroke(new BasicStroke(7f));
-        for (int i = 0; i < c.length - 2; i += 2) {
-          g2.drawLine(worldToScreenX(c[i]), worldToScreenY(c[i + 1]),
-              worldToScreenX(c[i + 2]), worldToScreenY(c[i + 3]));
-        }
+        drawLineSegments(g2, coords);
       }
-      g2.setColor(highlight ? Color.RED : cat.drawColor());
-      g2.setStroke(new BasicStroke(highlight ? 3.5f : 2.2f));
-      for (int i = 0; i < c.length - 2; i += 2) {
-        g2.drawLine(worldToScreenX(c[i]), worldToScreenY(c[i + 1]),
-            worldToScreenX(c[i + 2]), worldToScreenY(c[i + 3]));
-      }
+      g2.setColor(isSelected ? Color.RED : category.drawColor());
+      g2.setStroke(new BasicStroke(isSelected ? 3.5f : 2.2f));
+      drawLineSegments(g2, coords);
     }
-    // label at centroid
-    double[] centre = centroid(c);
+
+    double[] centre = centroid(coords);
     g2.setColor(Color.DARK_GRAY);
     g2.setFont(getFont().deriveFont(Font.PLAIN, 11f));
-    g2.drawString(f.getName(), worldToScreenX(centre[0]) + 4, worldToScreenY(centre[1]) - 4);
+    g2.drawString(f.getName(), worldToScreenX(centre[0]) + 4,
+        worldToScreenY(centre[1]) - 4);
+  }
+
+  private void drawLineSegments(Graphics2D g2, double[] coords) {
+    for (int i = 0; i < coords.length - 2; i += 2) {
+      g2.drawLine(worldToScreenX(coords[i]), worldToScreenY(coords[i + 1]),
+          worldToScreenX(coords[i + 2]), worldToScreenY(coords[i + 3]));
+    }
+  }
+
+  /** Square corner handles for polygons, vertex handles for walkways. */
+  private void drawResizeHandles(Graphics2D g2) {
+    if (selected.getCategory().geometryKind() == GeometryKind.POLYGON) {
+      double[] b = bounds(selected.getCoordinates());
+      int x1 = worldToScreenX(b[0]);
+      int x2 = worldToScreenX(b[2]);
+      int y1 = worldToScreenY(b[3]);
+      int y2 = worldToScreenY(b[1]);
+
+      g2.setStroke(new BasicStroke(1.2f));
+      g2.setColor(new Color(38, 104, 173));
+      g2.drawRect(Math.min(x1, x2), Math.min(y1, y2),
+          Math.abs(x2 - x1), Math.abs(y2 - y1));
+      for (int i = 0; i < 4; i++) {
+        double[] xy = polygonHandle(b, i);
+        paintHandle(g2, worldToScreenX(xy[0]), worldToScreenY(xy[1]));
+      }
+    } else {
+      double[] coords = selected.getCoordinates();
+      for (int i = 0; i < coords.length; i += 2) {
+        paintHandle(g2, worldToScreenX(coords[i]), worldToScreenY(coords[i + 1]));
+      }
+    }
+  }
+
+  private void paintHandle(Graphics2D g2, int sx, int sy) {
+    int half = HANDLE_SIZE / 2;
+    g2.setColor(Color.WHITE);
+    g2.fillRect(sx - half, sy - half, HANDLE_SIZE, HANDLE_SIZE);
+    g2.setColor(new Color(29, 100, 177));
+    g2.setStroke(new BasicStroke(1.7f));
+    g2.drawRect(sx - half, sy - half, HANDLE_SIZE, HANDLE_SIZE);
   }
 
   private void drawInProgress(Graphics2D g2) {
@@ -230,238 +282,402 @@ public class MapPanel extends JComponent {
       g2.drawLine(worldToScreenX(a[0]), worldToScreenY(a[1]),
           worldToScreenX(b[0]), worldToScreenY(b[1]));
     }
-    for (double[] v : drawVertices) {
-      int sx = worldToScreenX(v[0]);
-      int sy = worldToScreenY(v[1]);
-      g2.fillOval(sx - 3, sy - 3, 7, 7);
+    for (double[] vertex : drawVertices) {
+      g2.fillOval(worldToScreenX(vertex[0]) - 3,
+          worldToScreenY(vertex[1]) - 3, 7, 7);
     }
   }
 
   private void drawLegend(Graphics2D g2) {
-    int x = 12, y = 14;
+    int x = 12;
+    int y = 14;
     g2.setFont(getFont().deriveFont(Font.PLAIN, 11f));
-    for (FacilityCategory cat : FacilityCategory.values()) {
-      g2.setColor(cat.drawColor());
+    for (FacilityCategory category : FacilityCategory.values()) {
+      g2.setColor(category.drawColor());
       g2.fillRect(x, y, 14, 10);
       g2.setColor(Color.DARK_GRAY);
       g2.drawRect(x, y, 14, 10);
-      g2.drawString(cat.label(), x + 20, y + 10);
+      g2.drawString(category.label(), x + 20, y + 10);
       y += 16;
     }
   }
 
   private void drawModeBanner(Graphics2D g2) {
-    String text = mode == Mode.SELECT
-        ? "Mode: Select — left-click to pick, drag to move, Del to remove"
-        : "Mode: Draw " + drawCategory.label()
-            + " — left-click for vertices, right-click (or double-click) to finish, Esc to cancel";
+    String message;
+    if (mode == Mode.DRAW) {
+      message = "Draw " + drawCategory.label()
+          + ": click vertices, right-click to finish, Esc to cancel";
+    } else if (selected != null) {
+      message = selected.getCategory().geometryKind() == GeometryKind.POLYGON
+          ? "Selected: drag shape to move; drag blue corners to resize"
+          : "Selected: drag line to move; drag blue squares to edit vertices";
+    } else {
+      message = "Select: click a facility; drag to move; mouse wheel to zoom";
+    }
     g2.setFont(getFont().deriveFont(Font.PLAIN, 11f));
-    int w = g2.getFontMetrics().stringWidth(text) + 12;
-    int h = 20;
-    int x = getWidth() - w - 10, y = 10;
-    g2.setColor(new Color(255, 255, 255, 200));
-    g2.fillRoundRect(x, y, w, h, 8, 8);
+    int width = g2.getFontMetrics().stringWidth(message) + 12;
+    int x = Math.max(10, getWidth() - width - 10);
+    int y = 10;
+    g2.setColor(new Color(255, 255, 255, 220));
+    g2.fillRoundRect(x, y, width, 20, 8, 8);
     g2.setColor(Color.DARK_GRAY);
-    g2.drawRoundRect(x, y, w, h, 8, 8);
-    g2.drawString(text, x + 6, y + 14);
+    g2.drawRoundRect(x, y, width, 20, 8, 8);
+    g2.drawString(message, x + 6, y + 14);
   }
 
-  // ------------------------------------------------------------------- interactions
+  // ------------------------------------------------------------ Mouse input
 
   private void installMouseHandlers() {
-    MouseAdapter m = new MouseAdapter() {
+    MouseAdapter mouse = new MouseAdapter() {
       @Override public void mousePressed(MouseEvent e) {
         requestFocusInWindow();
         if (SwingUtilities.isMiddleMouseButton(e)) {
-          dragLast = e.getPoint();
-          dragMovingFeature = false;
+          beginDrag(e, DragMode.PAN, -1);
           return;
         }
-        if (SwingUtilities.isRightMouseButton(e) && mode == Mode.DRAW) {
-          finishDrawing();
-          return;
-        }
-        if (mode == Mode.DRAW && SwingUtilities.isLeftMouseButton(e)) {
-          if (e.getClickCount() == 2) { finishDrawing(); return; }
-          drawVertices.add(new double[] { screenToWorldX(e.getX()), screenToWorldY(e.getY()) });
-          repaint();
-          return;
-        }
-        if (mode == Mode.SELECT && SwingUtilities.isLeftMouseButton(e)) {
-          Facility hit = pickAt(e.getX(), e.getY());
-          setSelected(hit);
-          if (hit != null) {
-            dragLast = e.getPoint();
-            dragMovingFeature = true;
+        if (mode == Mode.DRAW) {
+          if (SwingUtilities.isRightMouseButton(e)) {
+            finishDrawing();
+          } else if (SwingUtilities.isLeftMouseButton(e)) {
+            if (e.getClickCount() == 2) {
+              finishDrawing();
+            } else {
+              drawVertices.add(new double[] {
+                  screenToWorldX(e.getX()), screenToWorldY(e.getY())
+              });
+              repaint();
+            }
           }
+          return;
         }
+        if (!SwingUtilities.isLeftMouseButton(e)) return;
+
+        // Handles take priority over selecting/moving the underlying shape.
+        int handle = hitHandle(e.getX(), e.getY());
+        if (selected != null && handle >= 0) {
+          DragMode kind = selected.getCategory().geometryKind() == GeometryKind.POLYGON
+              ? DragMode.RESIZE_POLYGON : DragMode.MOVE_LINE_VERTEX;
+          beginDrag(e, kind, handle);
+          return;
+        }
+
+        Facility hit = pickAt(e.getX(), e.getY());
+        setSelected(hit);
+        if (hit != null) beginDrag(e, DragMode.MOVE, -1);
       }
+
       @Override public void mouseReleased(MouseEvent e) {
-        if (dragMovingFeature && selected != null) {
-          try (Connection c = ConnectionManager.borrow()) {
-            dao.save(c, selected);
-          } catch (SQLException ex) {
-            showError("Save failed, reloading: " + ex.getMessage());
-            reload();
-          }
+        if (geometryChanged && selected != null
+            && (dragMode == DragMode.MOVE || dragMode == DragMode.RESIZE_POLYGON
+                || dragMode == DragMode.MOVE_LINE_VERTEX)) {
+          saveSelectedGeometry();
         }
-        dragLast = null;
-        dragMovingFeature = false;
+        clearDrag();
       }
+
       @Override public void mouseWheelMoved(MouseWheelEvent e) {
         double factor = e.getPreciseWheelRotation() < 0 ? 1.1 : 0.9;
-        double wx = screenToWorldX(e.getX());
-        double wy = screenToWorldY(e.getY());
-        scale *= factor;
-        // keep the point under the cursor stable
-        originX = e.getX() - wx * scale;
-        originY = e.getY() + wy * scale;
+        double nextScale = Math.max(0.08, Math.min(6.0, scale * factor));
+        double worldX = screenToWorldX(e.getX());
+        double worldY = screenToWorldY(e.getY());
+        scale = nextScale;
+        originX = e.getX() - worldX * scale;
+        originY = e.getY() + worldY * scale;
         repaint();
       }
     };
-    MouseMotionAdapter mm = new MouseMotionAdapter() {
+
+    MouseMotionAdapter motion = new MouseMotionAdapter() {
       @Override public void mouseDragged(MouseEvent e) {
         if (dragLast == null) return;
-        if (dragMovingFeature && selected != null) {
-          double dx = (e.getX() - dragLast.x) / scale;
-          double dy = -(e.getY() - dragLast.y) / scale;
-          translate(selected, dx, dy);
-          repaint();
-        } else {
+        if (dragMode == DragMode.PAN) {
           originX += e.getX() - dragLast.x;
           originY += e.getY() - dragLast.y;
+          dragLast = e.getPoint();
           repaint();
+          return;
+        }
+        if (selected == null) return;
+
+        if (dragMode == DragMode.MOVE) {
+          double dx = (e.getX() - dragLast.x) / scale;
+          double dy = -(e.getY() - dragLast.y) / scale;
+          if (dx != 0 || dy != 0) {
+            translate(selected, dx, dy);
+            geometryChanged = true;
+          }
+        } else if (dragMode == DragMode.RESIZE_POLYGON) {
+          resizePolygon(screenToWorldX(e.getX()), screenToWorldY(e.getY()));
+          geometryChanged = true;
+        } else if (dragMode == DragMode.MOVE_LINE_VERTEX) {
+          double[] updated = originalCoordinates.clone();
+          updated[2 * activeHandle] = screenToWorldX(e.getX());
+          updated[2 * activeHandle + 1] = screenToWorldY(e.getY());
+          selected.setCoordinates(updated);
+          geometryChanged = true;
         }
         dragLast = e.getPoint();
+        repaint();
       }
     };
-    addMouseListener(m);
-    addMouseMotionListener(mm);
-    addMouseWheelListener(m);
 
-    // Esc cancels drawing; Delete removes selected
-    getInputMap().put(javax.swing.KeyStroke.getKeyStroke("ESCAPE"), "cancel");
-    getActionMap().put("cancel", new javax.swing.AbstractAction() {
+    addMouseListener(mouse);
+    addMouseMotionListener(motion);
+    addMouseWheelListener(mouse);
+
+    getInputMap(WHEN_FOCUSED).put(
+        javax.swing.KeyStroke.getKeyStroke("ESCAPE"), "cancelDrawing");
+    getActionMap().put("cancelDrawing", new javax.swing.AbstractAction() {
       @Override public void actionPerformed(java.awt.event.ActionEvent e) {
-        drawVertices.clear();
-        enterSelectMode();
+        if (mode == Mode.DRAW) enterSelectMode();
       }
     });
-    getInputMap().put(javax.swing.KeyStroke.getKeyStroke("DELETE"), "delete");
-    getActionMap().put("delete", new javax.swing.AbstractAction() {
+    getInputMap(WHEN_FOCUSED).put(
+        javax.swing.KeyStroke.getKeyStroke("DELETE"), "deleteSelected");
+    getActionMap().put("deleteSelected", new javax.swing.AbstractAction() {
       @Override public void actionPerformed(java.awt.event.ActionEvent e) {
-        deleteSelected();
+        if (mode == Mode.SELECT) deleteSelected();
       }
     });
   }
 
+  private void beginDrag(MouseEvent e, DragMode kind, int handle) {
+    dragLast = e.getPoint();
+    dragMode = kind;
+    activeHandle = handle;
+    geometryChanged = false;
+    if (selected != null
+        && (kind == DragMode.RESIZE_POLYGON || kind == DragMode.MOVE_LINE_VERTEX)) {
+      originalCoordinates = selected.getCoordinates().clone();
+      if (kind == DragMode.RESIZE_POLYGON) originalBounds = bounds(originalCoordinates);
+    }
+  }
+
+  private void clearDrag() {
+    dragLast = null;
+    dragMode = DragMode.NONE;
+    activeHandle = -1;
+    originalCoordinates = null;
+    originalBounds = null;
+    geometryChanged = false;
+  }
+
+  private void saveSelectedGeometry() {
+    try (Connection connection = ConnectionManager.borrow()) {
+      dao.save(connection, selected);
+    } catch (SQLException | IllegalArgumentException ex) {
+      showError("Could not save edited geometry. Reloading map.\n" + ex.getMessage());
+      reload();
+    }
+  }
+
+  /** Returns a polygon corner index or a walkway vertex index. */
+  private int hitHandle(int sx, int sy) {
+    if (selected == null || mode != Mode.SELECT) return -1;
+    double[] coords = selected.getCoordinates();
+    if (selected.getCategory().geometryKind() == GeometryKind.POLYGON) {
+      double[] b = bounds(coords);
+      for (int i = 0; i < 4; i++) {
+        double[] xy = polygonHandle(b, i);
+        if (nearHandle(sx, sy, worldToScreenX(xy[0]), worldToScreenY(xy[1]))) {
+          return i;
+        }
+      }
+    } else {
+      for (int i = 0; i < coords.length; i += 2) {
+        if (nearHandle(sx, sy, worldToScreenX(coords[i]),
+                       worldToScreenY(coords[i + 1]))) {
+          return i / 2;
+        }
+      }
+    }
+    return -1;
+  }
+
+  private static boolean nearHandle(int sx, int sy, int hx, int hy) {
+    return Math.abs(sx - hx) <= HANDLE_HIT_RADIUS
+        && Math.abs(sy - hy) <= HANDLE_HIT_RADIUS;
+  }
+
+  /** Resize from the original polygon bounds, keeping the opposite corner fixed. */
+  private void resizePolygon(double mouseWorldX, double mouseWorldY) {
+    double minX = originalBounds[0];
+    double minY = originalBounds[1];
+    double maxX = originalBounds[2];
+    double maxY = originalBounds[3];
+    double newMinX = minX;
+    double newMinY = minY;
+    double newMaxX = maxX;
+    double newMaxY = maxY;
+
+    switch (activeHandle) {
+      case 0: // Northwest
+        newMinX = Math.min(mouseWorldX, maxX - MIN_POLYGON_SIZE);
+        newMaxY = Math.max(mouseWorldY, minY + MIN_POLYGON_SIZE);
+        break;
+      case 1: // Northeast
+        newMaxX = Math.max(mouseWorldX, minX + MIN_POLYGON_SIZE);
+        newMaxY = Math.max(mouseWorldY, minY + MIN_POLYGON_SIZE);
+        break;
+      case 2: // Southeast
+        newMaxX = Math.max(mouseWorldX, minX + MIN_POLYGON_SIZE);
+        newMinY = Math.min(mouseWorldY, maxY - MIN_POLYGON_SIZE);
+        break;
+      case 3: // Southwest
+        newMinX = Math.min(mouseWorldX, maxX - MIN_POLYGON_SIZE);
+        newMinY = Math.min(mouseWorldY, maxY - MIN_POLYGON_SIZE);
+        break;
+      default:
+        return;
+    }
+
+    double oldWidth = maxX - minX;
+    double oldHeight = maxY - minY;
+    if (oldWidth < 0.000001 || oldHeight < 0.000001) return;
+    double xFactor = (newMaxX - newMinX) / oldWidth;
+    double yFactor = (newMaxY - newMinY) / oldHeight;
+    double[] resized = originalCoordinates.clone();
+    for (int i = 0; i < resized.length; i += 2) {
+      resized[i] = newMinX + (originalCoordinates[i] - minX) * xFactor;
+      resized[i + 1] = newMinY + (originalCoordinates[i + 1] - minY) * yFactor;
+    }
+    selected.setCoordinates(resized);
+  }
+
+  // ------------------------------------------------------------ Drawing / selection
+
   private void finishDrawing() {
-    int needed = drawCategory.geometryKind() == GeometryKind.LINE ? 2 : 3;
-    if (drawVertices.size() < needed) {
-      showError("Need at least " + needed + " vertices.");
+    if (drawCategory == null) return;
+    int required = drawCategory.geometryKind() == GeometryKind.LINE ? 2 : 3;
+    if (drawVertices.size() < required) {
+      showError("Need at least " + required + " vertices.");
       return;
     }
     String name = JOptionPane.showInputDialog(this,
         "Name for the new " + drawCategory.label() + ":",
-        "New " + drawCategory.label(),
-        JOptionPane.PLAIN_MESSAGE);
+        "New " + drawCategory.label(), JOptionPane.PLAIN_MESSAGE);
     if (name == null || name.trim().isEmpty()) {
-      drawVertices.clear();
       enterSelectMode();
       return;
     }
-    double[] flat = new double[drawVertices.size() * 2];
+    double[] coords = new double[drawVertices.size() * 2];
     for (int i = 0; i < drawVertices.size(); i++) {
-      flat[2 * i]     = drawVertices.get(i)[0];
-      flat[2 * i + 1] = drawVertices.get(i)[1];
+      coords[2 * i] = drawVertices.get(i)[0];
+      coords[2 * i + 1] = drawVertices.get(i)[1];
     }
-    Facility nf = new Facility(drawCategory, name.trim(), flat);
-    try (Connection c = ConnectionManager.borrow()) {
-      dao.save(c, nf);
-    } catch (SQLException ex) {
+    Facility newFacility = new Facility(drawCategory, name.trim(), coords);
+    try (Connection connection = ConnectionManager.borrow()) {
+      dao.save(connection, newFacility);
+    } catch (SQLException | IllegalArgumentException ex) {
       showError("Insert failed: " + ex.getMessage());
-      drawVertices.clear();
       enterSelectMode();
       return;
     }
-    drawVertices.clear();
     enterSelectMode();
     reload();
   }
 
   private Facility pickAt(int sx, int sy) {
-    // iterate top-down so the last-painted (likely small, on top) wins
     for (int i = facilities.size() - 1; i >= 0; i--) {
       Facility f = facilities.get(i);
+      double[] coords = f.getCoordinates();
       if (f.getCategory().geometryKind() == GeometryKind.POLYGON) {
-        if (toScreenPolygon(f.getCoordinates()).contains(sx, sy)) return f;
+        if (toScreenPolygon(coords).contains(sx, sy)) return f;
       } else {
-        double[] c = f.getCoordinates();
-        for (int j = 0; j < c.length - 2; j += 2) {
+        for (int j = 0; j < coords.length - 2; j += 2) {
           if (pointNearSegment(sx, sy,
-              worldToScreenX(c[j]), worldToScreenY(c[j + 1]),
-              worldToScreenX(c[j + 2]), worldToScreenY(c[j + 3]), 6.0)) return f;
+                  worldToScreenX(coords[j]), worldToScreenY(coords[j + 1]),
+                  worldToScreenX(coords[j + 2]), worldToScreenY(coords[j + 3]),
+                  6.0)) return f;
         }
       }
     }
     return null;
   }
 
-  private void translate(Facility f, double dx, double dy) {
-    double[] c = f.getCoordinates();
-    for (int i = 0; i < c.length; i += 2) {
-      c[i]     += dx;
-      c[i + 1] += dy;
+  private static void translate(Facility f, double dx, double dy) {
+    double[] coords = f.getCoordinates();
+    for (int i = 0; i < coords.length; i += 2) {
+      coords[i] += dx;
+      coords[i + 1] += dy;
     }
   }
 
-  // ------------------------------------------------------------------- geometry helpers
-
-  private Polygon toScreenPolygon(double[] c) {
-    Polygon p = new Polygon();
-    for (int i = 0; i < c.length; i += 2) {
-      p.addPoint(worldToScreenX(c[i]), worldToScreenY(c[i + 1]));
+  private Polygon toScreenPolygon(double[] coords) {
+    Polygon polygon = new Polygon();
+    for (int i = 0; i < coords.length; i += 2) {
+      polygon.addPoint(worldToScreenX(coords[i]), worldToScreenY(coords[i + 1]));
     }
-    return p;
+    return polygon;
   }
 
-  private static double[] centroid(double[] c) {
-    double sx = 0, sy = 0;
-    int n = c.length / 2;
-    for (int i = 0; i < c.length; i += 2) { sx += c[i]; sy += c[i + 1]; }
-    return new double[] { sx / n, sy / n };
+  private static double[] bounds(double[] coords) {
+    double minX = Double.POSITIVE_INFINITY;
+    double minY = Double.POSITIVE_INFINITY;
+    double maxX = Double.NEGATIVE_INFINITY;
+    double maxY = Double.NEGATIVE_INFINITY;
+    for (int i = 0; i < coords.length; i += 2) {
+      minX = Math.min(minX, coords[i]);
+      minY = Math.min(minY, coords[i + 1]);
+      maxX = Math.max(maxX, coords[i]);
+      maxY = Math.max(maxY, coords[i + 1]);
+    }
+    return new double[] { minX, minY, maxX, maxY };
   }
 
-  private static boolean pointNearSegment(int px, int py, int x1, int y1, int x2, int y2, double tol) {
-    double vx = x2 - x1, vy = y2 - y1;
-    double wx = px - x1, wy = py - y1;
-    double len2 = vx * vx + vy * vy;
-    if (len2 == 0) return Math.hypot(wx, wy) <= tol;
-    double t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / len2));
-    double cx = x1 + t * vx, cy = y1 + t * vy;
-    return Math.hypot(px - cx, py - cy) <= tol;
+  /** Handle indices follow clockwise order, starting at NW. */
+  private static double[] polygonHandle(double[] b, int index) {
+    switch (index) {
+      case 0: return new double[] { b[0], b[3] };
+      case 1: return new double[] { b[2], b[3] };
+      case 2: return new double[] { b[2], b[1] };
+      case 3: return new double[] { b[0], b[1] };
+      default: throw new IllegalArgumentException("Invalid resize handle");
+    }
+  }
+
+  private static double[] centroid(double[] coords) {
+    double sx = 0;
+    double sy = 0;
+    int count = coords.length / 2;
+    for (int i = 0; i < coords.length; i += 2) {
+      sx += coords[i];
+      sy += coords[i + 1];
+    }
+    return new double[] { sx / count, sy / count };
+  }
+
+  private static boolean pointNearSegment(int px, int py,
+      int x1, int y1, int x2, int y2, double tolerance) {
+    double vx = x2 - x1;
+    double vy = y2 - y1;
+    double wx = px - x1;
+    double wy = py - y1;
+    double lengthSquared = vx * vx + vy * vy;
+    if (lengthSquared == 0) return Math.hypot(wx, wy) <= tolerance;
+    double t = Math.max(0, Math.min(1, (wx * vx + wy * vy) / lengthSquared));
+    return Math.hypot(px - (x1 + t * vx), py - (y1 + t * vy)) <= tolerance;
   }
 
   private static Color withAlpha(Color c, int alpha) {
     return new Color(c.getRed(), c.getGreen(), c.getBlue(), alpha);
   }
 
-  private int worldToScreenX(double wx) { return (int) Math.round(originX + wx * scale); }
-  private int worldToScreenY(double wy) { return (int) Math.round(originY - wy * scale); }
-  private double screenToWorldX(int sx) { return (sx - originX) / scale; }
-  private double screenToWorldY(int sy) { return (originY - sy) / scale; }
+  private int worldToScreenX(double x) { return (int) Math.round(originX + x * scale); }
+  private int worldToScreenY(double y) { return (int) Math.round(originY - y * scale); }
+  private double screenToWorldX(int x) { return (x - originX) / scale; }
+  private double screenToWorldY(int y) { return (originY - y) / scale; }
 
   private void initViewIfNeeded() {
-    if (viewInitialised || getWidth() == 0 || getHeight() == 0) return;
-    double sx = (getWidth() - 40) / 1000.0;
-    double sy = (getHeight() - 60) / 1000.0;
-    scale = Math.min(sx, sy);
+    if (viewInitialised || getWidth() <= 0 || getHeight() <= 0) return;
+    scale = Math.min((getWidth() - 40) / 1000.0,
+        (getHeight() - 60) / 1000.0);
     originX = 20;
     originY = getHeight() - 20;
     viewInitialised = true;
   }
 
-  private void showError(String msg) {
-    JOptionPane.showMessageDialog(this, msg, "CampusAtlas", JOptionPane.ERROR_MESSAGE);
+  private void showError(String message) {
+    JOptionPane.showMessageDialog(this, message, "CampusAtlas", JOptionPane.ERROR_MESSAGE);
   }
 }
