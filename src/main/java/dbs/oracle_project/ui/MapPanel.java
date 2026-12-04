@@ -12,6 +12,7 @@ import java.awt.Font;
 import java.awt.Graphics;
 import java.awt.Graphics2D;
 import java.awt.Point;
+import java.awt.Rectangle;
 import java.awt.Polygon;
 import java.awt.RenderingHints;
 import java.awt.event.MouseAdapter;
@@ -117,6 +118,8 @@ public class MapPanel extends JComponent {
       showError("Failed to load facilities: " + ex.getMessage());
     }
     selectionListener.accept(null);
+    // Refit whenever facilities are reloaded (including on first connection).
+    viewInitialised = false;
     repaint();
   }
 
@@ -172,6 +175,7 @@ public class MapPanel extends JComponent {
       for (Facility f : facilities) {
         drawFacility(g2, f, f == selected, highlightedKeys.contains(keyOf(f)));
       }
+      drawFacilityLabels(g2);
       if (mode == Mode.SELECT && selected != null) drawResizeHandles(g2);
       drawInProgress(g2);
       drawLegend(g2);
@@ -233,11 +237,75 @@ public class MapPanel extends JComponent {
       drawLineSegments(g2, coords);
     }
 
+  }
+
+  /**
+   * Draw labels after all shapes, prioritising the selected facility and
+   * polygons over walkways. Skip labels that would overlap existing labels;
+   * the facility can always be selected to reveal its name in the details panel.
+   */
+  private void drawFacilityLabels(Graphics2D g2) {
+    List<Rectangle> used = new ArrayList<>();
+    if (selected != null) drawFacilityLabel(g2, selected, true, used);
+
+    for (Facility f : facilities) {
+      if (f != selected && f.getCategory().geometryKind() == GeometryKind.POLYGON) {
+        drawFacilityLabel(g2, f, false, used);
+      }
+    }
+    for (Facility f : facilities) {
+      if (f != selected && f.getCategory().geometryKind() == GeometryKind.LINE) {
+        drawFacilityLabel(g2, f, false, used);
+      }
+    }
+  }
+
+  private void drawFacilityLabel(Graphics2D g2, Facility f, boolean isSelected,
+                                 List<Rectangle> used) {
+    double[] coords = f.getCoordinates();
+    if (coords == null || coords.length < 4 || f.getName() == null) return;
+    if (!isSelected && scale < 0.22
+        && f.getCategory().geometryKind() == GeometryKind.LINE) return;
+
+    g2.setFont(getFont().deriveFont(isSelected ? Font.BOLD : Font.PLAIN,
+        isSelected ? 12f : 11f));
+    java.awt.FontMetrics metrics = g2.getFontMetrics();
+    String caption = f.getName();
+    int textWidth = metrics.stringWidth(caption);
     double[] centre = centroid(coords);
-    g2.setColor(Color.DARK_GRAY);
-    g2.setFont(getFont().deriveFont(Font.PLAIN, 11f));
-    g2.drawString(f.getName(), worldToScreenX(centre[0]) + 4,
-        worldToScreenY(centre[1]) - 4);
+    int sx = worldToScreenX(centre[0]);
+    int sy = worldToScreenY(centre[1]);
+
+    // Try several nearby positions before suppressing a crowded label.
+    int[][] offsets = {{8, -8}, {8, 17}, {-8, -8}, {-8, 17},
+        {16, -24}, {16, 29}};
+    for (int[] offset : offsets) {
+      int x = offset[0] > 0 ? sx + offset[0] : sx - textWidth + offset[0];
+      int baseline = sy + offset[1];
+      Rectangle area = new Rectangle(x - 3,
+          baseline - metrics.getAscent() - 3,
+          textWidth + 6, metrics.getHeight() + 6);
+      if (area.x < 6 || area.y < 6
+          || area.x + area.width > getWidth() - 6
+          || area.y + area.height > getHeight() - 6) continue;
+
+      boolean collides = false;
+      for (Rectangle occupied : used) {
+        if (occupied.intersects(area)) {
+          collides = true;
+          break;
+        }
+      }
+      if (collides) continue;
+
+      g2.setColor(new Color(255, 255, 255, isSelected ? 235 : 210));
+      g2.fillRoundRect(area.x, area.y, area.width, area.height, 5, 5);
+      g2.setColor(isSelected ? new Color(120, 25, 25) : Color.DARK_GRAY);
+      g2.drawString(caption, x, baseline);
+      area.grow(3, 3);
+      used.add(area);
+      return;
+    }
   }
 
   private void drawLineSegments(Graphics2D g2, double[] coords) {
@@ -677,13 +745,37 @@ public class MapPanel extends JComponent {
   private double screenToWorldX(int x) { return (x - originX) / scale; }
   private double screenToWorldY(int y) { return (originY - y) / scale; }
 
+  /** Fit the actual Oracle facilities, not a hard-coded 0..1000 campus. */
   private void initViewIfNeeded() {
     if (viewInitialised || getWidth() <= 0 || getHeight() <= 0) return;
-    scale = Math.min((getWidth() - 40) / 1000.0,
-        (getHeight() - 60) / 1000.0);
-    double gridPixels = 1000 * scale;
-    originX = (getWidth() - gridPixels) / 2;
-    originY = (getHeight() + gridPixels) / 2;
+    if (facilities.isEmpty()) return;
+
+    double minX = Double.POSITIVE_INFINITY;
+    double minY = Double.POSITIVE_INFINITY;
+    double maxX = Double.NEGATIVE_INFINITY;
+    double maxY = Double.NEGATIVE_INFINITY;
+    for (Facility f : facilities) {
+      double[] coords = f.getCoordinates();
+      if (coords == null || coords.length < 2) continue;
+      for (int i = 0; i + 1 < coords.length; i += 2) {
+        if (!Double.isFinite(coords[i]) || !Double.isFinite(coords[i + 1])) continue;
+        minX = Math.min(minX, coords[i]);
+        maxX = Math.max(maxX, coords[i]);
+        minY = Math.min(minY, coords[i + 1]);
+        maxY = Math.max(maxY, coords[i + 1]);
+      }
+    }
+    if (!Double.isFinite(minX)) return;
+
+    double worldWidth = Math.max(1.0, maxX - minX);
+    double worldHeight = Math.max(1.0, maxY - minY);
+    double availableWidth = Math.max(1.0, getWidth() - 120.0);
+    double availableHeight = Math.max(1.0, getHeight() - 130.0);
+
+    scale = Math.min(6.0, Math.min(availableWidth / worldWidth,
+        availableHeight / worldHeight));
+    originX = getWidth() / 2.0 - (minX + maxX) / 2.0 * scale;
+    originY = getHeight() / 2.0 + (minY + maxY) / 2.0 * scale;
     viewInitialised = true;
   }
 
