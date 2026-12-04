@@ -6,7 +6,6 @@ import java.awt.Frame;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
 import java.awt.Insets;
-import java.sql.SQLException;
 import javax.swing.BorderFactory;
 import javax.swing.JButton;
 import javax.swing.JDialog;
@@ -88,23 +87,28 @@ public class LoginDialog extends JDialog {
   }
 
   private void doConnect(boolean closeOnSuccess) {
-    statusLabel.setText("Connecting...");
+    // Validate and read all Swing fields on the EDT before going background.
+    final int port;
     try {
-      int port = Integer.parseInt(portField.getText().trim());
-      ConnectionManager.configure(
-          hostField.getText().trim(),
-          port,
-          serviceField.getText().trim(),
-          userField.getText().trim(),
-          new String(passField.getPassword()));
-      connected = true;
-      statusLabel.setText("Connected as " + ConnectionManager.displayName());
-      if (closeOnSuccess) dispose();
+      port = Integer.parseInt(portField.getText().trim());
     } catch (NumberFormatException ex) {
       statusLabel.setText("Port must be a number");
-    } catch (SQLException ex) {
-      statusLabel.setText("Failed: " + rootCauseMessage(ex));
+      return;
     }
+    final String host = hostField.getText().trim();
+    final String service = serviceField.getText().trim();
+    final String user = userField.getText().trim();
+    final String password = new String(passField.getPassword());
+
+    statusLabel.setText("Connecting...");
+    ProgressRunner.run(this, "Connecting to Oracle…",
+        () -> ConnectionManager.configure(host, port, service, user, password),
+        () -> {
+          connected = true;
+          statusLabel.setText("Connected as " + ConnectionManager.displayName());
+          if (closeOnSuccess) dispose();
+        },
+        ex -> statusLabel.setText("Failed: " + rootCauseMessage(ex)));
   }
 
   private static String rootCauseMessage(Throwable t) {

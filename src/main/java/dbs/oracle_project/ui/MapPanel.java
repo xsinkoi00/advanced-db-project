@@ -182,17 +182,26 @@ public class MapPanel extends JComponent {
   }
 
   private void drawGrid(Graphics2D g2) {
+    // Fill the whole viewport with grid lines so facilities never float on a
+    // blank background, even when moved outside the nominal 0..1000 campus area.
+    int step = 100; // world units between grid lines
+    while (step * scale < 8) step *= 10; // thin the grid out when zoomed far away
+
+    long startX = (long) Math.floor(screenToWorldX(0) / step) * step;
+    long endX = (long) Math.ceil(screenToWorldX(getWidth()) / step) * step;
+    long startY = (long) Math.floor(screenToWorldY(getHeight()) / step) * step;
+    long endY = (long) Math.ceil(screenToWorldY(0) / step) * step;
+
     g2.setColor(new Color(230, 230, 225));
     g2.setStroke(new BasicStroke(1f));
-    for (int v = 0; v <= 1000; v += 100) {
-      int sx = worldToScreenX(v);
-      int sy = worldToScreenY(v);
-      g2.drawLine(sx, worldToScreenY(0), sx, worldToScreenY(1000));
-      g2.drawLine(worldToScreenX(0), sy, worldToScreenX(1000), sy);
+    for (long x = startX; x <= endX; x += step) {
+      int sx = worldToScreenX(x);
+      g2.drawLine(sx, 0, sx, getHeight());
     }
-    g2.setColor(new Color(190, 190, 180));
-    g2.drawRect(worldToScreenX(0), worldToScreenY(1000),
-        (int) Math.round(1000 * scale), (int) Math.round(1000 * scale));
+    for (long y = startY; y <= endY; y += step) {
+      int sy = worldToScreenY(y);
+      g2.drawLine(0, sy, getWidth(), sy);
+    }
   }
 
   private void drawFacility(Graphics2D g2, Facility f, boolean isSelected,
@@ -672,8 +681,9 @@ public class MapPanel extends JComponent {
     if (viewInitialised || getWidth() <= 0 || getHeight() <= 0) return;
     scale = Math.min((getWidth() - 40) / 1000.0,
         (getHeight() - 60) / 1000.0);
-    originX = 20;
-    originY = getHeight() - 20;
+    double gridPixels = 1000 * scale;
+    originX = (getWidth() - gridPixels) / 2;
+    originY = (getHeight() + gridPixels) / 2;
     viewInitialised = true;
   }
 
