@@ -12,3 +12,5 @@
 
 # Ignore Eclipse/VS Code Java compiler output directory
 /bin
+
+.DS_Store

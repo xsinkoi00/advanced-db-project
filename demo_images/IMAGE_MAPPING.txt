@@ -1,0 +1,9 @@
+CampusAtlas demo images — fictional campus
+
+CampusAtlas_North_Parking_Lot.jpg -> PARKING_AREA / North Parking Lot
+CampusAtlas_Main_Pedestrian_Path.jpg -> WALKWAY / Main Pedestrian Path
+CampusAtlas_Central_Lawn.jpg -> GREEN_SPACE / Central Lawn
+CampusAtlas_Main_Pond.jpg -> WATER_AREA / Main Pond
+
+These are fictional illustrative photographs.
+Upload using the CampusAtlas Image Manager for the named facility.
