@@ -52,8 +52,8 @@ import javax.swing.filechooser.FileNameExtensionFilter;
  * - Exporting images
  * - Content-based image similarity search
  *
- * Image rotation and its database operation run in
- * a SwingWorker to avoid blocking the GUI thread.
+ * Image uploads, replacements and rotations run in SwingWorkers
+ * so Oracle multimedia processing does not freeze the GUI.
  */
 public class ImageManagerDialog extends JDialog {
 
@@ -74,6 +74,7 @@ public class ImageManagerDialog extends JDialog {
   private byte[] previewBytes;
 
   private boolean rotationInProgress = false;
+  private boolean transferInProgress = false;
 
   private final JButton addBtn =
       new JButton("Add...");
@@ -354,7 +355,7 @@ public class ImageManagerDialog extends JDialog {
     boolean hasImage =
         imageList.getSelectedValue() != null;
 
-    boolean available = !rotationInProgress;
+    boolean available = !rotationInProgress && !transferInProgress;
 
     addBtn.setEnabled(available);
 
@@ -447,91 +448,108 @@ public class ImageManagerDialog extends JDialog {
 
 
   // -----------------------------------------------------
-  // Add Image
+  // Add / Replace Images — Background Worker
   // -----------------------------------------------------
 
   private void onAdd() {
+    if (rotationInProgress || transferInProgress) return;
 
     File f = chooseImageFile();
-
     if (f == null) return;
 
     String caption = JOptionPane.showInputDialog(
-        this,
-        "Caption (optional):",
-        f.getName()
-    );
-
+        this, "Caption (optional):", f.getName());
     if (caption == null) return;
 
-    try (Connection c = ConnectionManager.borrow()) {
-
-      byte[] bytes = Files.readAllBytes(
-          f.toPath()
-      );
-
-      dao.upload(
-          c,
-          facility,
-          caption,
-          bytes
-      );
-
-    } catch (SQLException | IOException ex) {
-
-      JOptionPane.showMessageDialog(
-          this,
-          "Upload failed: " + ex.getMessage(),
-          "CampusAtlas",
-          JOptionPane.ERROR_MESSAGE
-      );
-
-      return;
-    }
-
-    reload();
+    runImageTransfer(f, caption, null);
   }
 
-
-  // -----------------------------------------------------
-  // Replace Existing Image
-  // -----------------------------------------------------
-
   private void onReplace() {
+    if (rotationInProgress || transferInProgress) return;
 
     FacilityImage sel = imageList.getSelectedValue();
-
     if (sel == null) return;
 
     File f = chooseImageFile();
-
     if (f == null) return;
 
-    try (Connection c = ConnectionManager.borrow()) {
+    runImageTransfer(f, null, Long.valueOf(sel.getId()));
+  }
 
-      byte[] bytes = Files.readAllBytes(
-          f.toPath()
-      );
+  /**
+   * Avoid locking the Swing event dispatch thread during Oracle ORDImage
+   * upload/replacement and SI_InitFeatures processing.
+   * The DAO still manages its own transaction/commit/rollback.
+   */
+  private void runImageTransfer(final File file, final String caption,
+                                final Long replaceId) {
+    transferInProgress = true;
+    imageList.setEnabled(false);
+    updateButtons();
 
-      dao.replace(
-          c,
-          sel.getId(),
-          bytes
-      );
+    info.setText((replaceId == null ? "Uploading image" : "Replacing image")
+        + " and caching Oracle features...");
 
-    } catch (SQLException | IOException ex) {
+    SwingWorker<Long, Void> worker = new SwingWorker<Long, Void>() {
+      @Override
+      protected Long doInBackground() throws Exception {
+        byte[] bytes = Files.readAllBytes(file.toPath());
 
-      JOptionPane.showMessageDialog(
-          this,
-          "Replace failed: " + ex.getMessage(),
-          "CampusAtlas",
-          JOptionPane.ERROR_MESSAGE
-      );
+        try (Connection c = ConnectionManager.borrow()) {
+          if (replaceId == null) {
+            return dao.upload(c, facility, caption, bytes);
+          }
+          dao.replace(c, replaceId.longValue(), bytes);
+          return replaceId;
+        }
+      }
 
-      return;
-    }
+      @Override
+      protected void done() {
+        try {
+          long imageId = get();
 
-    refreshPreview();
+          // The upload is finished; restore interactivity before displaying it.
+          transferInProgress = false;
+          imageList.setEnabled(true);
+
+          if (replaceId == null) {
+            reload();
+            for (int i = 0; i < listModel.getSize(); i++) {
+              if (listModel.getElementAt(i).getId() == imageId) {
+                imageList.setSelectedIndex(i);
+                break;
+              }
+            }
+          } else {
+            refreshPreview();
+          }
+
+          if (replaceId == null) {
+            info.setText("Image #" + imageId + " uploaded to Oracle successfully");
+          } else {
+            info.setText("Image #" + imageId + " replaced successfully");
+          }
+        } catch (Exception ex) {
+          if (ex instanceof InterruptedException) {
+            Thread.currentThread().interrupt();
+          }
+          Throwable cause = ex.getCause() == null ? ex : ex.getCause();
+          info.setText("Image transfer failed");
+          JOptionPane.showMessageDialog(
+              ImageManagerDialog.this,
+              (replaceId == null ? "Upload failed: " : "Replace failed: ")
+                  + cause.getMessage(),
+              "CampusAtlas",
+              JOptionPane.ERROR_MESSAGE);
+        } finally {
+          transferInProgress = false;
+          imageList.setEnabled(true);
+          updateButtons();
+        }
+      }
+    };
+    worker.execute();
   }
 
 
@@ -541,7 +559,7 @@ public class ImageManagerDialog extends JDialog {
 
   private void onRotate(boolean clockwise) {
 
-    if (rotationInProgress) return;
+    if (rotationInProgress || transferInProgress) return;
 
     FacilityImage sel = imageList.getSelectedValue();
 
