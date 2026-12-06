@@ -247,7 +247,6 @@ advanced-db-project/
 ├── demo_images/                 # 8 example photo files and IMAGE_MAPPING.txt
 ├── docs/
 │   ├── README.md
-│   ├── IMPLEMENTATION_PLAN.md
 │   ├── db_setup.md
 │   └── reviews/
 ├── schema/
