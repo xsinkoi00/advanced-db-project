@@ -1,4 +1,4 @@
--- CampusAtlas: NON-DESTRUCTIVE MAP MERGE for Izu's expanded sample data
+-- CampusAtlas: NON-DESTRUCTIVE MAP MERGE for the expanded sample data
 -- Generated from src/main/resources/data/sample_facilities.sql
 -- DO NOT RUN schema/sample_data.sql or click Reinitialise sample data.
 -- Keeps original row IDs and associated FACILITY_IMAGE records.
