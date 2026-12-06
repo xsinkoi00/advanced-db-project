@@ -62,7 +62,7 @@ GRANT CREATE SESSION, CREATE TABLE, CREATE SEQUENCE TO cardb;
 EXIT;
 ```
 
-Replace `<PASSWORD>` with the password you want the app to use (same string you pass as `-Dpassword=...` later). Run it as SYSTEM:
+Replace `<PASSWORD>` with the password you want the app to use (the same one you will enter in the login dialog). Run it as SYSTEM:
 
 ```powershell
 & 'C:\app\<YOUR_USER>\product\18.0.0\dbhomeXE\bin\sqlplus.exe' `
@@ -99,10 +99,10 @@ Then optionally `schema/sample_data.sql` with the same command.
 From the project root:
 
 ```powershell
-.\gradlew.bat "-Dlogin=cardb" "-Dpassword=<PASSWORD>" run
+.\gradlew.bat run
 ```
 
-The build pipes `-D` system properties into the running JVM via the Gradle `application` plugin. Once the login dialog is implemented (Phase 2), you can omit `-Dlogin` and `-Dpassword` and enter them in the UI instead.
+or use the `run.bat` / `run.sh` helper. The application opens a login dialog on startup — enter the host, service, username (`cardb`) and password there.
 
 ## 8. Connecting with SQL Developer
 

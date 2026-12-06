@@ -1,21 +1,9 @@
 #!/bin/sh
-
-echo -n "Oracle database username: "
-read ORACLE_USER
-
-ORACLE_PASS_FILE="oracle-${ORACLE_USER}.pass"
-if [ -f "${ORACLE_PASS_FILE}" ]; then
-	ORACLE_PASS=$(cat "${ORACLE_PASS_FILE}")
-else
-	echo -n "Oracle database password: "
-	read -s ORACLE_PASS
-fi
+# Launch CampusAtlas. Enter your Oracle credentials in the application's
+# login dialog when it opens.
 
 if which gradle >/dev/null 2>&1; then
-	GRADLE="exec gradle"
+	exec gradle run
 else
-	GRADLE=". ./gradlew"
+	exec ./gradlew run
 fi
-
-# run target does not use a console, so jLine etc. does not work, see https://github.com/jline/jline3/issues/77
-${GRADLE} "-Dlogin=${ORACLE_USER}" "-Dpassword=${ORACLE_PASS}" run --args "${*:-help}"
