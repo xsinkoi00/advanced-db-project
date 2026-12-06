@@ -6,6 +6,38 @@
 Faculty of Information Technology  
 Brno University of Technology
 
+## Running the project
+
+**Prerequisites:** JDK 21 and access to an Oracle 18c database with
+Spatial and Multimedia support — the campus server, or a local
+Oracle 18c XE instance (see [docs/db_setup.md](docs/db_setup.md)).
+
+From the project root:
+
+### macOS / Linux
+
+```bash
+./run.sh          # or: bash ./gradlew run
+```
+
+### Windows
+
+```bat
+.\run.bat         REM or: .\gradlew.bat run
+```
+
+The application opens a **login dialog** on startup — enter your
+Oracle host, port, service name, username and password. For the
+university environment, use the Advanced Databases course connection
+details. No password is stored in the source.
+
+> **First run:** the Gradle wrapper downloads its dependencies
+> automatically. If the database schema is not loaded yet, run
+> `schema/schema.sql` and then `schema/sample_data.sql` in Oracle SQL
+> Developer first — see [Database Setup](#8-database-setup).
+
+---
+
 ## 1. Overview
 
 CampusAtlas is a Java desktop application for managing and
@@ -132,7 +164,7 @@ bash ./gradlew build
 ### Windows
 
 ```bat
-gradlew.bat build
+.\gradlew.bat build
 ```
 
 The Gradle wrapper downloads the necessary Gradle version
@@ -149,7 +181,7 @@ bash ./gradlew run
 ### Windows
 
 ```bat
-gradlew.bat run
+.\gradlew.bat run
 ```
 
 The application opens the CampusAtlas desktop interface.
