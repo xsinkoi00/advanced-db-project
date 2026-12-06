@@ -6,11 +6,13 @@ import dbs.oracle_project.model.FacilityCategory;
 import java.awt.BorderLayout;
 import java.awt.Component;
 import java.awt.Dimension;
+import java.io.File;
 import java.sql.Connection;
 import java.sql.SQLException;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.JButton;
+import javax.swing.JFileChooser;
 import javax.swing.JFrame;
 import javax.swing.JLabel;
 import javax.swing.JMenu;
@@ -82,6 +84,9 @@ public class MainFrame extends JFrame {
     exit.addActionListener(e -> System.exit(0));
     fileMenu.add(connect);
     fileMenu.add(reinit);
+    JMenuItem importDemoPhotos = new JMenuItem("Import demo photos...");
+    importDemoPhotos.addActionListener(e -> onImportDemoPhotos());
+    fileMenu.add(importDemoPhotos);
     fileMenu.add(reload);
     fileMenu.addSeparator();
     fileMenu.add(exit);
@@ -228,6 +233,43 @@ public class MainFrame extends JFrame {
         mapPanel::reload,
         ex -> JOptionPane.showMessageDialog(this, "Reinit failed: " + ex.getMessage(),
             "CampusAtlas", JOptionPane.ERROR_MESSAGE));
+  }
+
+  private void onImportDemoPhotos() {
+    if (!ConnectionManager.isConfigured()) {
+      JOptionPane.showMessageDialog(this, "Connect first.", "CampusAtlas",
+          JOptionPane.WARNING_MESSAGE);
+      return;
+    }
+    // Gradle runs the app from src/dist, not the repository root.
+    // Resolve the photo folder from either launch location.
+    File demoFolder = new File("demo_images");
+    if (!demoFolder.isDirectory()) demoFolder = new File("../../demo_images");
+    if (!demoFolder.isDirectory()) demoFolder = new File("../demo_images");
+    demoFolder = demoFolder.getAbsoluteFile();
+    JFileChooser chooser = new JFileChooser(
+        demoFolder.isDirectory() ? demoFolder : new File("."));
+    chooser.setDialogTitle("Select the demo_images folder");
+    chooser.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+    chooser.setSelectedFile(demoFolder);
+    if (chooser.showOpenDialog(this) != JFileChooser.APPROVE_OPTION) return;
+    final File folder = chooser.getSelectedFile();
+
+    int ok = JOptionPane.showConfirmDialog(this,
+        "Import bundled demonstration photos from:\n" + folder.getAbsolutePath()
+            + "\n\nOnly facilities WITHOUT images will receive a photo."
+            + "\nExisting images and facilities will not be modified. Continue?",
+        "Import demo photos", JOptionPane.YES_NO_OPTION,
+        JOptionPane.QUESTION_MESSAGE);
+    if (ok != JOptionPane.YES_OPTION) return;
+
+    ProgressRunner.run(this, "Importing Oracle demo photographs…",
+        () -> DemoImageImporter.importFrom(folder),
+        result -> JOptionPane.showMessageDialog(this, result.toString(),
+            "Demo photo import complete", JOptionPane.INFORMATION_MESSAGE),
+        ex -> JOptionPane.showMessageDialog(this,
+            "Import failed: " + ex.getMessage(), "CampusAtlas",
+            JOptionPane.ERROR_MESSAGE));
   }
 
   private void onRename() {

@@ -1,9 +1,21 @@
-CampusAtlas demo images — fictional campus
+CampusAtlas demonstration images — fictional university campus
 
-CampusAtlas_North_Parking_Lot.jpg -> PARKING_AREA / North Parking Lot
-CampusAtlas_Main_Pedestrian_Path.jpg -> WALKWAY / Main Pedestrian Path
-CampusAtlas_Central_Lawn.jpg -> GREEN_SPACE / Central Lawn
-CampusAtlas_Main_Pond.jpg -> WATER_AREA / Main Pond
+Filename                              Category       Sample facility name
+--------------------------------------------------------------------------------
+CampusAtlas_Main_Library_Test.jpg     BUILDING       Main Library
+CampusAtlas_Science_Hall_Test.jpg     BUILDING       Science Hall
+CampusAtlas_Administration_Building.jpg BUILDING      Administration
+CampusAtlas_Cafeteria.png             BUILDING       Cafeteria
+CampusAtlas_North_Parking_Lot.jpg     PARKING_AREA   North Parking Lot
+CampusAtlas_Main_Pedestrian_Path.jpg  WALKWAY        Main Pedestrian Path
+CampusAtlas_Central_Lawn.jpg          GREEN_SPACE    Central Lawn
+CampusAtlas_Main_Pond.jpg             WATER_AREA     Main poind
 
-These are fictional illustrative photographs.
-Upload using the CampusAtlas Image Manager for the named facility.
+Note: "Main poind" is intentionally spelled exactly as in schema/sample_data.sql.
+The photo is correctly captioned Main Pond when it is imported.
+
+These eight source-controlled images are fictional demonstration photographs.
+For a fresh sample database, use CampusAtlas > File > Import demo photos...
+The importer skips facilities already containing one or more images.
+Existing images and existing facility geometry are not altered.
+A ninth image in the live demo database belongs to Science Hall and is not included here.

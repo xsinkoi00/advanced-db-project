@@ -195,6 +195,20 @@ spatial data.
 For this reason, avoid reinitialising an existing populated
 demonstration database.
 
+### Fresh database setup with demonstration images
+
+For a **fresh/disposable Oracle 18c schema only**, follow this order:
+
+1. Run `schema/schema.sql` in Oracle SQL Developer to create the tables, spatial metadata, indexes, and triggers.
+2. Run `schema/sample_data.sql` to load the 29 example spatial facilities. **This script deletes existing CampusAtlas facilities and images.**
+3. Launch with `bash ./gradlew run`, connect to Oracle, and choose **File > Import demo photos...**.
+4. Select the repository's `demo_images` folder if not already selected, then confirm. The importer targets eight included example photographs; it skips facilities already holding images, and does not delete or replace any.
+5. Open a sample facility, click **Manage images...**, and use **Find similar...** to demonstrate Oracle content-based image retrieval.
+
+The `demo_images/IMAGE_MAPPING.txt` file maps photo filenames to the example facility names. The team's existing Oracle demo database may contain a ninth independently uploaded Science Hall image. The importer restores the **eight bundled photographs** for a fresh database; the ninth is not needed to demonstrate this feature.
+
+**Do not run `schema/schema.sql`, `schema/sample_data.sql`, or File > Reinitialise sample data against the existing populated university demo database.** They can delete your facilities and images. Use the photo importer alone if you want to add photos to existing facilities without images.
+
 ## 9. User Guide
 
 ### Creating a Facility
@@ -230,6 +244,7 @@ demonstration database.
 
 ```text
 advanced-db-project/
+├── demo_images/                 # 8 example photo files and IMAGE_MAPPING.txt
 ├── docs/
 │   ├── README.md
 │   ├── IMPLEMENTATION_PLAN.md
@@ -287,7 +302,7 @@ not guaranteed performance for other datasets.
 - The application is an academic prototype.
 - Oracle Multimedia requires compatible Oracle components.
 - Image matching performance depends on feature caching.
-- Additional demo photographs may need to be uploaded.
+- Images must be imported separately after loading the sample spatial facilities.
 - Complete Windows and Linux testing remains outstanding.
 - Final end-to-end testing and packaging are still in progress.
 
