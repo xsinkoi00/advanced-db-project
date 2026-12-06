@@ -24,14 +24,8 @@ Database scripts are located in `../schema/`.
 
 | File | Description |
 |------|-------------|
-| [IMPLEMENTATION_PLAN.md](./IMPLEMENTATION_PLAN.md) | Original development plan, architecture, requirements, and implementation phases |
 | [db_setup.md](./db_setup.md) | Instructions for configuring a local Oracle development environment |
-| [supervisor_email.md](./supervisor_email.md) | Draft correspondence concerning technical implementation decisions |
 | [reviews/](./reviews/) | Team collaboration and review records |
-
-Note: The implementation plan documents the original development
-strategy. Some planned phases and technical details have since
-been completed or superseded by the working application.
 
 The project plan was submitted separately and is not currently
 included in this repository directory.

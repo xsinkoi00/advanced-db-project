@@ -5,7 +5,7 @@
 **University:** Brno University of Technology, Faculty of Information Technology  
 **Date:** 1 November 2026  
 **Team members:** Namukwanga and Izukanji  
-**Document status:** Draft — awaiting review and confirmation by both team members
+**Document status:** Reviewed and confirmed by both team members
 
 ---
 
@@ -15,7 +15,9 @@ This document records individual technical contributions, testing activities, im
 
 It supports team coordination, version-control accountability, and preparation for the final project defence.
 
-This is an initial contribution record and proposed team review. It should not be treated as minutes of a completed joint review until both team members have verified its contents.
+This contribution record and team review has been reviewed and confirmed by both team members.
+
+**Note on sample data:** The object counts in this record (18 spatial objects across five categories) reflect the sample dataset as of 1 November 2026. The campus map was later expanded to 29 objects for the final submission (see `schema/sample_data.sql`).
 
 ## 2. Contributions — Namukwanga Musukwa
 
@@ -152,6 +154,6 @@ The final project submission is due **6 December 2026**, followed by the project
 **Prepared on:** 1 November 2026
 
 **Reviewed by:** Izukanji Sinkolongo    
-**Agreed follow-up actions:** To be confirmed during team review
+**Agreed follow-up actions:** The outstanding tasks in Section 5 are agreed and tracked there.
 
-This record should be updated after the team has reviewed and agreed on the contributions and outstanding responsibilities.
+This record has been reviewed and confirmed by both team members. The outstanding responsibilities in Section 5 remain tracked through to the final submission on 6 December 2026.

@@ -1,4 +1,4 @@
 @echo off
-set /P ORACLE_USER=Oracle database username: 
-set /P ORACLE_PASS=Oracle database password: 
-call .\gradlew.bat -Dlogin=%ORACLE_USER% -Dpassword=%ORACLE_PASS% run
+rem Launch CampusAtlas. Enter your Oracle credentials in the application's
+rem login dialog when it opens.
+call .\gradlew.bat run

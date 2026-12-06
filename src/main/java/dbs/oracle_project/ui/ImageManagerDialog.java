@@ -7,12 +7,20 @@ import dbs.oracle_project.model.Facility;
 import dbs.oracle_project.model.FacilityImage;
 import dbs.oracle_project.util.ImageTools;
 
+import java.awt.BasicStroke;
 import java.awt.BorderLayout;
 import java.awt.Color;
+import java.awt.Component;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Frame;
+import java.awt.Graphics;
+import java.awt.Graphics2D;
 import java.awt.Image;
+import java.awt.RenderingHints;
+import java.awt.geom.Arc2D;
+import java.awt.geom.Path2D;
+import java.awt.geom.Point2D;
 import java.awt.image.BufferedImage;
 
 import java.io.File;
@@ -26,6 +34,7 @@ import java.util.List;
 
 import javax.swing.BorderFactory;
 import javax.swing.DefaultListModel;
+import javax.swing.Icon;
 import javax.swing.ImageIcon;
 import javax.swing.JButton;
 import javax.swing.JDialog;
@@ -73,7 +82,18 @@ public class ImageManagerDialog extends JDialog {
 
   private byte[] previewBytes;
 
-  private boolean rotationInProgress = false;
+  // True while a rotated-but-unsaved image is shown in the preview.
+  private boolean dirty = false;
+
+  // Index of the image currently shown, so the selection can be
+  // reverted if the user cancels discarding an unsaved rotation.
+  private int shownIndex = -1;
+
+  // Guards programmatic selection changes from re-entering the
+  // selection handler.
+  private boolean adjustingSelection = false;
+
+  private boolean saveInProgress = false;
   private boolean transferInProgress = false;
 
   private final JButton addBtn =
@@ -82,11 +102,8 @@ public class ImageManagerDialog extends JDialog {
   private final JButton replaceBtn =
       new JButton("Replace...");
 
-  private final JButton rotCwBtn =
-      new JButton("Rotate 90° CW");
-
-  private final JButton rotCcwBtn =
-      new JButton("Rotate 90° CCW");
+  private final JButton rotateBtn =
+      new JButton("Rotate", new RotateIcon(16));
 
   private final JButton deleteBtn =
       new JButton("Delete");
@@ -96,6 +113,9 @@ public class ImageManagerDialog extends JDialog {
 
   private final JButton exportBtn =
       new JButton("Export...");
+
+  private final JButton saveBtn =
+      new JButton("Save rotation");
 
 
   // -----------------------------------------------------
@@ -137,7 +157,7 @@ public class ImageManagerDialog extends JDialog {
     imageList.addListSelectionListener(e -> {
 
       if (!e.getValueIsAdjusting()) {
-        refreshPreview();
+        onSelectionChanged();
       }
 
     });
@@ -185,12 +205,12 @@ public class ImageManagerDialog extends JDialog {
 
     replaceBtn.addActionListener(e -> onReplace());
 
-    rotCwBtn.addActionListener(
-        e -> onRotate(true)
+    rotateBtn.setToolTipText(
+        "Rotate 90° clockwise (press again to continue)"
     );
 
-    rotCcwBtn.addActionListener(
-        e -> onRotate(false)
+    rotateBtn.addActionListener(
+        e -> onRotate()
     );
 
     deleteBtn.addActionListener(e -> onDelete());
@@ -201,11 +221,13 @@ public class ImageManagerDialog extends JDialog {
 
     exportBtn.addActionListener(e -> onExport());
 
+    saveBtn.addActionListener(e -> onSave());
+
 
     buttons.add(addBtn);
     buttons.add(replaceBtn);
-    buttons.add(rotCwBtn);
-    buttons.add(rotCcwBtn);
+    buttons.add(rotateBtn);
+    buttons.add(saveBtn);
     buttons.add(deleteBtn);
     buttons.add(exportBtn);
     buttons.add(searchBtn);
@@ -213,7 +235,16 @@ public class ImageManagerDialog extends JDialog {
 
     JButton close = new JButton("Close");
 
-    close.addActionListener(e -> dispose());
+    close.addActionListener(e -> onClose());
+
+    setDefaultCloseOperation(DO_NOTHING_ON_CLOSE);
+
+    addWindowListener(new java.awt.event.WindowAdapter() {
+      @Override
+      public void windowClosing(java.awt.event.WindowEvent e) {
+        onClose();
+      }
+    });
 
 
     JPanel south = new JPanel(
@@ -283,6 +314,10 @@ public class ImageManagerDialog extends JDialog {
   // -----------------------------------------------------
 
   private void refreshPreview() {
+
+    // Loading a stored image discards any pending in-memory rotation.
+    shownIndex = imageList.getSelectedIndex();
+    dirty = false;
 
     FacilityImage sel = imageList.getSelectedValue();
 
@@ -355,33 +390,26 @@ public class ImageManagerDialog extends JDialog {
     boolean hasImage =
         imageList.getSelectedValue() != null;
 
-    boolean available = !rotationInProgress && !transferInProgress;
+    boolean available = !saveInProgress && !transferInProgress;
 
-    addBtn.setEnabled(available);
+    // Actions that change or depend on the stored row are disabled
+    // while an unsaved rotation is pending, so the user resolves it
+    // (Save or switch away to discard) first.
+    boolean clean = available && !dirty;
 
-    replaceBtn.setEnabled(
-        available && hasImage
-    );
+    addBtn.setEnabled(clean);
 
-    rotCwBtn.setEnabled(
-        available && hasImage
-    );
+    replaceBtn.setEnabled(clean && hasImage);
 
-    rotCcwBtn.setEnabled(
-        available && hasImage
-    );
+    rotateBtn.setEnabled(available && hasImage);
 
-    deleteBtn.setEnabled(
-        available && hasImage
-    );
+    saveBtn.setEnabled(available && dirty && hasImage);
 
-    searchBtn.setEnabled(
-        available && hasImage
-    );
+    deleteBtn.setEnabled(clean && hasImage);
 
-    exportBtn.setEnabled(
-        available && hasImage
-    );
+    searchBtn.setEnabled(clean && hasImage);
+
+    exportBtn.setEnabled(available && hasImage);
   }
 
 
@@ -452,7 +480,7 @@ public class ImageManagerDialog extends JDialog {
   // -----------------------------------------------------
 
   private void onAdd() {
-    if (rotationInProgress || transferInProgress) return;
+    if (saveInProgress || transferInProgress) return;
 
     File f = chooseImageFile();
     if (f == null) return;
@@ -465,7 +493,7 @@ public class ImageManagerDialog extends JDialog {
   }
 
   private void onReplace() {
-    if (rotationInProgress || transferInProgress) return;
+    if (saveInProgress || transferInProgress) return;
 
     FacilityImage sel = imageList.getSelectedValue();
     if (sel == null) return;
@@ -554,12 +582,12 @@ public class ImageManagerDialog extends JDialog {
 
 
   // -----------------------------------------------------
-  // Rotate Image — Background Worker
+  // Rotate Image — Instant In-Memory Preview
   // -----------------------------------------------------
 
-  private void onRotate(boolean clockwise) {
+  private void onRotate() {
 
-    if (rotationInProgress || transferInProgress) return;
+    if (saveInProgress || transferInProgress) return;
 
     FacilityImage sel = imageList.getSelectedValue();
 
@@ -567,83 +595,113 @@ public class ImageManagerDialog extends JDialog {
       return;
     }
 
+    try {
+
+      // Rotation is a fast in-memory operation and always turns 90°
+      // clockwise; pressing again continues around a full turn. The
+      // preview updates immediately and nothing is written to Oracle
+      // until the user clicks Save, so repeated rotations stay instant
+      // even against the remote campus server.
+      byte[] rotated = ImageTools.rotate90(
+          previewBytes,
+          true
+      );
+
+      BufferedImage img = ImageTools.read(rotated);
+
+      Image scaled = fit(
+          img,
+          preview.getWidth() == 0
+              ? 500 : preview.getWidth(),
+          preview.getHeight() == 0
+              ? 400 : preview.getHeight()
+      );
+
+      previewBytes = rotated;
+      dirty = true;
+
+      preview.setText("");
+      preview.setIcon(new ImageIcon(scaled));
+
+      info.setText(
+          "Image #" + sel.getId()
+              + " · " + img.getWidth()
+              + "×" + img.getHeight()
+              + " · rotated (unsaved) — click Save to store to Oracle"
+      );
+
+    } catch (IOException ex) {
+
+      JOptionPane.showMessageDialog(
+          this,
+          "Rotate failed: " + ex.getMessage(),
+          "CampusAtlas",
+          JOptionPane.ERROR_MESSAGE
+      );
+    }
+
+    updateButtons();
+  }
+
+
+  // -----------------------------------------------------
+  // Save Rotated Image — Background Worker
+  // -----------------------------------------------------
+
+  private void onSave() {
+
+    if (saveInProgress || transferInProgress || !dirty) return;
+
+    FacilityImage sel = imageList.getSelectedValue();
+
+    if (sel == null || previewBytes == null) return;
+
     final long imageId = sel.getId();
 
-    final byte[] originalBytes =
-        previewBytes.clone();
+    final byte[] bytes = previewBytes.clone();
 
-    rotationInProgress = true;
+    saveInProgress = true;
 
     imageList.setEnabled(false);
 
     updateButtons();
 
-    info.setText(
-        "Rotating image and saving to Oracle..."
-    );
+    info.setText("Saving rotated image to Oracle...");
 
-
-    SwingWorker<byte[], Void> worker =
-        new SwingWorker<byte[], Void>() {
+    SwingWorker<Void, Void> worker =
+        new SwingWorker<Void, Void>() {
 
       @Override
-      protected byte[] doInBackground()
-          throws Exception {
+      protected Void doInBackground() throws Exception {
 
-        // Rotate image without blocking the GUI.
-        byte[] rotated = ImageTools.rotate90(
-            originalBytes,
-            clockwise
-        );
-
-        // Save the updated image and extracted
-        // multimedia features to Oracle.
+        // Persist the rotated image bytes only. The expensive
+        // feature re-extraction (SI_InitFeatures and the four SI_*
+        // signature columns) is skipped: a 90-degree rotation does
+        // not change the image content, so average colour and colour
+        // histogram are unchanged and content-based search still
+        // works. This keeps Save fast against the remote campus
+        // server.
         try (Connection c =
                  ConnectionManager.borrow()) {
 
-          dao.replace(
-              c,
-              imageId,
-              rotated
-          );
+          dao.replace(c, imageId, bytes, false);
         }
 
-        return rotated;
+        return null;
       }
-
 
       @Override
       protected void done() {
 
         try {
 
-          // Retrieve completed worker result.
-          byte[] rotated = get();
+          get();
 
-          BufferedImage img =
-              ImageTools.read(rotated);
-
-          Image scaled = fit(
-              img,
-              preview.getWidth() == 0
-                  ? 500 : preview.getWidth(),
-              preview.getHeight() == 0
-                  ? 400 : preview.getHeight()
-          );
-
-          previewBytes = rotated;
-
-          preview.setIcon(
-              new ImageIcon(scaled)
-          );
-
-          preview.setText("");
+          dirty = false;
 
           info.setText(
               "Image #" + imageId
-                  + " · " + img.getWidth()
-                  + "×" + img.getHeight()
-                  + " · Rotation saved successfully"
+                  + " · rotation saved successfully"
           );
 
         } catch (Exception ex) {
@@ -661,20 +719,18 @@ public class ImageManagerDialog extends JDialog {
             Thread.currentThread().interrupt();
           }
 
-          info.setText(
-              "Image rotation failed"
-          );
+          info.setText("Save failed");
 
           JOptionPane.showMessageDialog(
               ImageManagerDialog.this,
-              "Rotate failed: " + cause.getMessage(),
+              "Save failed: " + cause.getMessage(),
               "CampusAtlas",
               JOptionPane.ERROR_MESSAGE
           );
 
         } finally {
 
-          rotationInProgress = false;
+          saveInProgress = false;
 
           imageList.setEnabled(true);
 
@@ -685,6 +741,72 @@ public class ImageManagerDialog extends JDialog {
     };
 
     worker.execute();
+  }
+
+
+  // -----------------------------------------------------
+  // Selection Change — Guard Unsaved Rotation
+  // -----------------------------------------------------
+
+  private void onSelectionChanged() {
+
+    if (adjustingSelection) return;
+
+    int newIndex = imageList.getSelectedIndex();
+
+    if (dirty && newIndex != shownIndex) {
+
+      int ans = JOptionPane.showConfirmDialog(
+          this,
+          "This image has an unsaved rotation.\n"
+              + "Discard it and switch images?",
+          "CampusAtlas",
+          JOptionPane.YES_NO_OPTION,
+          JOptionPane.WARNING_MESSAGE
+      );
+
+      if (ans != JOptionPane.YES_OPTION) {
+
+        // Revert the selection back to the edited image.
+        adjustingSelection = true;
+        try {
+          imageList.setSelectedIndex(shownIndex);
+        } finally {
+          adjustingSelection = false;
+        }
+        return;
+      }
+    }
+
+    refreshPreview();
+  }
+
+
+  // -----------------------------------------------------
+  // Close — Guard Unsaved Rotation
+  // -----------------------------------------------------
+
+  private void onClose() {
+
+    if (saveInProgress) return;
+
+    if (dirty) {
+
+      int ans = JOptionPane.showConfirmDialog(
+          this,
+          "This image has an unsaved rotation.\n"
+              + "Close without saving?",
+          "CampusAtlas",
+          JOptionPane.YES_NO_OPTION,
+          JOptionPane.WARNING_MESSAGE
+      );
+
+      if (ans != JOptionPane.YES_OPTION) {
+        return;
+      }
+    }
+
+    dispose();
   }
 
 
@@ -795,5 +917,114 @@ public class ImageManagerDialog extends JDialog {
     );
 
     d.setVisible(true);
+  }
+
+
+  // -----------------------------------------------------
+  // Rotate Button Icon (drawn with Java2D)
+  // -----------------------------------------------------
+
+  /**
+   * A small clockwise circular-arrow icon, drawn as vector graphics
+   * so it stays crisp at any size and needs no image asset. The arrow
+   * colour follows the button's foreground and dims when disabled.
+   */
+  private static final class RotateIcon implements Icon {
+
+    private final int size;
+
+    RotateIcon(int size) {
+      this.size = size;
+    }
+
+    @Override
+    public int getIconWidth() {
+      return size;
+    }
+
+    @Override
+    public int getIconHeight() {
+      return size;
+    }
+
+    @Override
+    public void paintIcon(Component c, Graphics g, int x, int y) {
+
+      Graphics2D g2 = (Graphics2D) g.create();
+
+      try {
+
+        g2.setRenderingHint(
+            RenderingHints.KEY_ANTIALIASING,
+            RenderingHints.VALUE_ANTIALIAS_ON
+        );
+
+        g2.setColor(
+            c.isEnabled() ? c.getForeground() : Color.GRAY
+        );
+
+        float stroke = Math.max(1.6f, size / 8f);
+
+        g2.setStroke(new BasicStroke(
+            stroke,
+            BasicStroke.CAP_ROUND,
+            BasicStroke.JOIN_ROUND
+        ));
+
+        double pad = stroke + 1;
+        double d = size - 2 * pad;
+
+        // Open circle with a gap at the top for the arrowhead.
+        Arc2D arc = new Arc2D.Double(
+            x + pad, y + pad, d, d,
+            75, -300, Arc2D.OPEN
+        );
+
+        g2.draw(arc);
+
+        // Travel direction at the arc's end, found by sampling a
+        // point just before it, so the arrowhead points clockwise.
+        Point2D end = arc.getEndPoint();
+
+        Point2D before = new Arc2D.Double(
+            x + pad, y + pad, d, d,
+            75, -294, Arc2D.OPEN
+        ).getEndPoint();
+
+        double dx = end.getX() - before.getX();
+        double dy = end.getY() - before.getY();
+        double len = Math.hypot(dx, dy);
+
+        if (len > 0) {
+
+          dx /= len;
+          dy /= len;
+
+          double head = Math.max(3.0, size / 3.5);
+          double a = Math.toRadians(28);
+
+          // Two barbs swept back from the tip.
+          double bx = -dx;
+          double by = -dy;
+
+          double lx = bx * Math.cos(a) - by * Math.sin(a);
+          double ly = bx * Math.sin(a) + by * Math.cos(a);
+
+          double rx = bx * Math.cos(-a) - by * Math.sin(-a);
+          double ry = bx * Math.sin(-a) + by * Math.cos(-a);
+
+          Path2D arrow = new Path2D.Double();
+          arrow.moveTo(end.getX(), end.getY());
+          arrow.lineTo(end.getX() + lx * head, end.getY() + ly * head);
+          arrow.lineTo(end.getX() + rx * head, end.getY() + ry * head);
+          arrow.closePath();
+
+          g2.fill(arrow);
+        }
+
+      } finally {
+        g2.dispose();
+      }
+    }
   }
 }

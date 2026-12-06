@@ -241,8 +241,8 @@ public class MainFrame extends JFrame {
           JOptionPane.WARNING_MESSAGE);
       return;
     }
-    // Gradle runs the app from src/dist, not the repository root.
-    // Resolve the photo folder from either launch location.
+    // Gradle runs the app from the project root; fall back to nearby
+    // locations in case it is launched from elsewhere.
     File demoFolder = new File("demo_images");
     if (!demoFolder.isDirectory()) demoFolder = new File("../../demo_images");
     if (!demoFolder.isDirectory()) demoFolder = new File("../demo_images");

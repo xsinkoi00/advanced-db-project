@@ -169,13 +169,40 @@ public class FacilityImageDAO {
      * Replace an existing image.
      *
      * Features are rebuilt and cached again.
-     *
-     * This method is also used after image rotation.
      */
     public void replace(
             Connection c,
             long imageId,
             byte[] bytes
+    ) throws SQLException, IOException {
+
+        replace(c, imageId, bytes, true);
+    }
+
+    /**
+     * Replace the stored image bytes, optionally re-extracting the
+     * cached multimedia features.
+     *
+     * <p>Re-extraction ({@code SI_InitFeatures} and the four
+     * {@code SI_*} signature columns) is the expensive part of a
+     * replace: it re-decodes the image and recomputes the
+     * content-based search features, which is several round-trips
+     * and seconds of server work — painfully slow against a remote
+     * campus server.
+     *
+     * <p>Pass {@code refreshFeatures = false} for operations that do
+     * not meaningfully change the image content, such as a 90°
+     * rotation, so only the image bytes are rewritten. The cached
+     * features then keep describing the pre-rotation orientation
+     * until the next upload or file replacement refreshes them;
+     * content-based search still works, and for a right-angle
+     * rotation the colour features are essentially unchanged.
+     */
+    public void replace(
+            Connection c,
+            long imageId,
+            byte[] bytes,
+            boolean refreshFeatures
     ) throws SQLException, IOException {
 
         boolean previousAutoCommit = c.getAutoCommit();
@@ -186,7 +213,9 @@ public class FacilityImageDAO {
 
             loadBytesIntoRow(c, imageId, bytes);
 
-            refreshFeatures(c, imageId);
+            if (refreshFeatures) {
+                refreshFeatures(c, imageId);
+            }
 
             c.commit();
 
