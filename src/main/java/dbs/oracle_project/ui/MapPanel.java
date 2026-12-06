@@ -26,6 +26,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import javax.swing.JComponent;
 import javax.swing.JOptionPane;
 import javax.swing.SwingUtilities;
@@ -56,6 +57,10 @@ public class MapPanel extends JComponent {
   private FacilityCategory drawCategory;
   private Facility selected;
   private Consumer<Facility> selectionListener = f -> {};
+
+  // Visibility filter (View > Filter facilities). Facilities failing it are
+  // hidden from the map and cannot be selected. Default: show everything.
+  private Predicate<Facility> filter = f -> true;
 
   // Screen coordinates = origin + world coordinates * scale (Y is inverted).
   private double scale = 0.6;
@@ -140,6 +145,36 @@ public class MapPanel extends JComponent {
     return new ArrayList<>(facilities);
   }
 
+  /**
+   * Apply a visibility filter. Facilities for which {@code predicate} is false
+   * are hidden and cannot be selected. Pass {@code null} to show everything.
+   */
+  public void setFilter(Predicate<Facility> predicate) {
+    filter = predicate == null ? f -> true : predicate;
+    if (selected != null && !filter.test(selected)) {
+      selected = null;
+      clearDrag();
+      selectionListener.accept(null);
+    }
+    repaint();
+  }
+
+  public void clearFilter() {
+    setFilter(null);
+  }
+
+  private boolean isVisible(Facility f) {
+    return filter.test(f);
+  }
+
+  private int hiddenCount() {
+    int n = 0;
+    for (Facility f : facilities) {
+      if (!isVisible(f)) n++;
+    }
+    return n;
+  }
+
   private static String keyOf(Facility f) {
     return f.getCategory().code() + ":" + f.getId();
   }
@@ -173,6 +208,7 @@ public class MapPanel extends JComponent {
 
       drawGrid(g2);
       for (Facility f : facilities) {
+        if (!isVisible(f)) continue;
         drawFacility(g2, f, f == selected, highlightedKeys.contains(keyOf(f)));
       }
       drawFacilityLabels(g2);
@@ -180,6 +216,7 @@ public class MapPanel extends JComponent {
       drawInProgress(g2);
       drawLegend(g2);
       drawModeBanner(g2);
+      drawFilterIndicator(g2);
     } finally {
       g2.dispose();
     }
@@ -249,11 +286,13 @@ public class MapPanel extends JComponent {
     if (selected != null) drawFacilityLabel(g2, selected, true, used);
 
     for (Facility f : facilities) {
+      if (!isVisible(f)) continue;
       if (f != selected && f.getCategory().geometryKind() == GeometryKind.POLYGON) {
         drawFacilityLabel(g2, f, false, used);
       }
     }
     for (Facility f : facilities) {
+      if (!isVisible(f)) continue;
       if (f != selected && f.getCategory().geometryKind() == GeometryKind.LINE) {
         drawFacilityLabel(g2, f, false, used);
       }
@@ -398,6 +437,23 @@ public class MapPanel extends JComponent {
     g2.setColor(new Color(255, 255, 255, 220));
     g2.fillRoundRect(x, y, width, 20, 8, 8);
     g2.setColor(Color.DARK_GRAY);
+    g2.drawRoundRect(x, y, width, 20, 8, 8);
+    g2.drawString(message, x + 6, y + 14);
+  }
+
+  /** When a filter is hiding facilities, show a small notice below the banner. */
+  private void drawFilterIndicator(Graphics2D g2) {
+    int hidden = hiddenCount();
+    if (hidden <= 0) return;
+    String message = "Filter active — " + hidden
+        + (hidden == 1 ? " facility" : " facilities") + " hidden";
+    g2.setFont(getFont().deriveFont(Font.PLAIN, 11f));
+    int width = g2.getFontMetrics().stringWidth(message) + 12;
+    int x = Math.max(10, getWidth() - width - 10);
+    int y = 34;
+    g2.setColor(new Color(250, 236, 210, 230));
+    g2.fillRoundRect(x, y, width, 20, 8, 8);
+    g2.setColor(new Color(150, 110, 40));
     g2.drawRoundRect(x, y, width, 20, 8, 8);
     g2.drawString(message, x + 6, y + 14);
   }
@@ -657,6 +713,7 @@ public class MapPanel extends JComponent {
   private Facility pickAt(int sx, int sy) {
     for (int i = facilities.size() - 1; i >= 0; i--) {
       Facility f = facilities.get(i);
+      if (!isVisible(f)) continue;
       double[] coords = f.getCoordinates();
       if (f.getCategory().geometryKind() == GeometryKind.POLYGON) {
         if (toScreenPolygon(coords).contains(sx, sy)) return f;

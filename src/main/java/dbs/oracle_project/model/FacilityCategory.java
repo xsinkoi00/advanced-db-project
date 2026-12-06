@@ -1,6 +1,9 @@
 package dbs.oracle_project.model;
 
 import java.awt.Color;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
 /**
  * Enumeration of the five facility categories. Carries its table name, the
@@ -40,5 +43,25 @@ public enum FacilityCategory {
       if (f.code.equals(code)) return f;
     }
     throw new IllegalArgumentException("Unknown facility category code: " + code);
+  }
+
+  /**
+   * The extra (non-name, non-geometry) column names this category stores, in a
+   * stable order. Drives attribute loading/saving in the DAO and the editor and
+   * filter dialogs. Water areas have none.
+   */
+  public List<String> attributeColumns() {
+    switch (this) {
+      case BUILDING:     return Arrays.asList("use_type", "description", "status");
+      case PARKING_AREA: return Collections.singletonList("capacity");
+      case WALKWAY:      return Collections.singletonList("path_type");
+      case GREEN_SPACE:  return Collections.singletonList("managed");
+      default:           return Collections.emptyList();
+    }
+  }
+
+  /** True when this category has editable attributes beyond its name. */
+  public boolean hasAttributes() {
+    return !attributeColumns().isEmpty();
   }
 }

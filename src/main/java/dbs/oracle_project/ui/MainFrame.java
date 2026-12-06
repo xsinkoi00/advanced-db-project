@@ -2,6 +2,7 @@ package dbs.oracle_project.ui;
 
 import dbs.oracle_project.db.ConnectionManager;
 import dbs.oracle_project.db.Schema;
+import dbs.oracle_project.model.Facility;
 import dbs.oracle_project.model.FacilityCategory;
 import java.awt.BorderLayout;
 import java.awt.Component;
@@ -34,6 +35,7 @@ public class MainFrame extends JFrame {
   private final JLabel selectionLabel = new JLabel("No facility selected");
   private final JButton renameButton = new JButton("Rename...");
   private final JButton imagesButton = new JButton("Manage images...");
+  private final JButton editDetailsButton = new JButton("Edit details...");
 
   public MainFrame() {
     super("CampusAtlas");
@@ -55,17 +57,24 @@ public class MainFrame extends JFrame {
         selectionLabel.setText("No facility selected");
         renameButton.setEnabled(false);
         imagesButton.setEnabled(false);
+        editDetailsButton.setVisible(false);
       } else {
-        selectionLabel.setText("<html>Selected: <b>" + escape(f.getName())
-            + "</b><br>Category: " + f.getCategory().label()
-            + "<br>ID: " + f.getId() + "</html>");
+        selectionLabel.setText(buildSelectionHtml(f));
         renameButton.setEnabled(true);
         imagesButton.setEnabled(true);
+        boolean hasAttrs = f.getCategory().hasAttributes();
+        editDetailsButton.setVisible(hasAttrs);
+        editDetailsButton.setEnabled(hasAttrs);
+      }
+      if (editDetailsButton.getParent() != null) {
+        editDetailsButton.getParent().revalidate();
+        editDetailsButton.getParent().repaint();
       }
     });
 
     renameButton.setEnabled(false);
     imagesButton.setEnabled(false);
+    editDetailsButton.setVisible(false);
     setSize(1280, 820);
     setLocationRelativeTo(null);
   }
@@ -95,6 +104,9 @@ public class MainFrame extends JFrame {
     JMenuItem spatial = new JMenuItem("Spatial queries...");
     spatial.addActionListener(e -> openSpatialQueries());
     viewMenu.add(spatial);
+    JMenuItem filter = new JMenuItem("Filter facilities...");
+    filter.addActionListener(e -> openFilter());
+    viewMenu.add(filter);
 
     JMenu helpMenu = new JMenu("Help");
     JMenuItem helpItem = new JMenuItem("Help");
@@ -177,6 +189,10 @@ public class MainFrame extends JFrame {
     p.add(imagesButton, c);
 
     c.gridy++;
+    editDetailsButton.addActionListener(e -> onEditDetails());
+    p.add(editDetailsButton, c);
+
+    c.gridy++;
     c.weighty = 1;
     c.fill = java.awt.GridBagConstraints.BOTH;
     p.add(Box.createVerticalGlue(), c);
@@ -187,6 +203,59 @@ public class MainFrame extends JFrame {
     if (mapPanel.getSelected() == null) return;
     ImageManagerDialog d = new ImageManagerDialog(this, mapPanel.getSelected());
     d.setVisible(true);
+  }
+
+  private void onEditDetails() {
+    Facility f = mapPanel.getSelected();
+    if (f == null || !f.getCategory().hasAttributes()) return;
+    if (!ConnectionManager.isConfigured()) {
+      JOptionPane.showMessageDialog(this, "Connect first.", "CampusAtlas",
+          JOptionPane.WARNING_MESSAGE);
+      return;
+    }
+    if (FacilityAttributesDialog.editAndSave(this, f)) {
+      mapPanel.reload();
+    }
+  }
+
+  private void openFilter() {
+    new FilterDialog(this, mapPanel).setVisible(true);
+  }
+
+  /** Side-panel summary of the selected facility, including its attributes. */
+  private static String buildSelectionHtml(Facility f) {
+    StringBuilder sb = new StringBuilder("<html>Selected: <b>")
+        .append(escape(f.getName())).append("</b>")
+        .append("<br>Category: ").append(f.getCategory().label())
+        .append("<br>ID: ").append(f.getId());
+    switch (f.getCategory()) {
+      case BUILDING:
+        sb.append(attrLine("Use type", f.getAttribute("use_type")));
+        sb.append(attrLine("Status", f.getAttribute("status")));
+        sb.append(attrLine("Description", f.getAttribute("description")));
+        break;
+      case PARKING_AREA:
+        sb.append(attrLine("Capacity", f.getAttribute("capacity")));
+        break;
+      case WALKWAY:
+        String surface = "PAVED".equalsIgnoreCase(f.getAttribute("path_type"))
+            ? "Paved" : (f.getAttribute("path_type") == null ? null : "Unpaved");
+        sb.append(attrLine("Surface", surface));
+        break;
+      case GREEN_SPACE:
+        String managed = f.getAttribute("managed");
+        sb.append(attrLine("Managed",
+            managed == null ? null : ("N".equalsIgnoreCase(managed) ? "No" : "Yes")));
+        break;
+      default:
+        break;
+    }
+    return sb.append("</html>").toString();
+  }
+
+  private static String attrLine(String label, String value) {
+    if (value == null || value.trim().isEmpty()) return "";
+    return "<br>" + label + ": " + escape(value.trim());
   }
 
   private JPanel buildStatusBar() {
